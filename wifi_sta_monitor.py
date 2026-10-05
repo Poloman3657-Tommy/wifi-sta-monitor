@@ -454,6 +454,29 @@ def quality_to_dbm(quality: int) -> int:
     return quality // 2 - 100
 
 
+def prefer_live_rssi(
+    opcode: int | None,
+    quality: int | None,
+    held: tuple | None,
+    now: float,
+) -> tuple[int | None, str, tuple | None]:
+    """驅動回報的 RSSI 若停住，而連線品質已經變了，就改用品質換算。"""
+    if opcode is None:
+        dbm = quality_to_dbm(quality) if quality is not None else None
+        return dbm, "signal-quality", None
+    if held is None or held[0] != opcode:
+        return opcode, "wlan_intf_opcode_rssi", (opcode, quality, now)
+    _opcode, base_quality, changed_at = held
+    if (
+        quality is not None
+        and base_quality is not None
+        and abs(quality - base_quality) >= 8
+        and now - changed_at >= 2
+    ):
+        return quality_to_dbm(quality), "signal-quality", held
+    return opcode, "wlan_intf_opcode_rssi", held
+
+
 def format_seconds(seconds: float | None) -> str:
     if seconds is None:
         return "—"
@@ -1208,14 +1231,8 @@ def read_link(wlan: Wlan, iface: Iface, sessions: list[Session] | None = None) -
             link.rssi_dbm = quality_to_dbm(link.signal_percent)
             link.rssi_source = "signal-quality"
         link.channel = wlan.channel(fresh)
-        for bss in wlan.bss_cache(fresh):
-            if bss["ap_mac"] == link.ap_mac:
-                if bss["freq_mhz"]:
-                    link.freq_mhz = int(round(bss["freq_mhz"]))
-                if link.rssi_dbm is None:
-                    link.rssi_dbm = bss["rssi_dbm"]
-                    link.rssi_source = "bss-cache"
-                break
+        if link.channel:
+            link.freq_mhz = _channel_to_freq(link.channel)
     if link.state == STATE_CONNECTED:
         if sessions is None:
             sessions = load_sessions(fresh.guid_str)
@@ -1523,6 +1540,7 @@ class WindowsBackend:
         self._alive = True
         self._notify_ok = False
         self._notify_error = ""
+        self._rssi_hold: dict[str, tuple] = {}
         self._register_notifications()
 
     def close(self) -> None:
@@ -1610,8 +1628,23 @@ class WindowsBackend:
 
     def read(self, iface: Iface, sessions: list[Session]) -> Link:
         link = read_link(self.wlan, iface, sessions)
-        if link.state == STATE_CONNECTED and link.ssid:
-            self._watch.remember(link.guid_str.lower(), link.ssid)
+        key = link.guid_str.lower()
+        if link.state == STATE_CONNECTED:
+            opcode = link.rssi_dbm if link.rssi_source == "wlan_intf_opcode_rssi" else None
+            dbm, source, held = prefer_live_rssi(
+                opcode, link.signal_percent, self._rssi_hold.get(key), time.perf_counter()
+            )
+            if dbm is not None:
+                link.rssi_dbm = dbm
+                link.rssi_source = source
+            if held is None:
+                self._rssi_hold.pop(key, None)
+            else:
+                self._rssi_hold[key] = held
+            if link.ssid:
+                self._watch.remember(key, link.ssid)
+        else:
+            self._rssi_hold.pop(key, None)
         return link
 
     def reconnect_gaps(self, iface: Iface, sessions: list[Session]) -> list[ReconnectGap]:

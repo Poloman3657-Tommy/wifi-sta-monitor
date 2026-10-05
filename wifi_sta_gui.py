@@ -63,6 +63,10 @@ class App:
         self.link = None
         self.session: Session | None = None
         self.gaps = []
+        self.scan_rows: list[dict] = []
+        self.scan_sort: tuple[str, bool] | None = None
+        self.scan_titles: dict[str, str] = {}
+        self.scan_hint = tk.StringVar(value="點欄位標題排序。點兩下把 BSSID 填進連線欄位")
         self.busy = False
         self.paused = False
         self.poll_seconds = 1.0
@@ -176,7 +180,7 @@ class App:
 
         scan = ttk.Frame(book, style="Card.TFrame", padding=8)
         book.add(scan, text="附近 AP")
-        ttk.Label(scan, text="點兩下把 BSSID 填進連線欄位", style="Muted.TLabel").pack(
+        ttk.Label(scan, textvariable=self.scan_hint, style="Muted.TLabel").pack(
             anchor="w", padx=4, pady=(0, 4)
         )
         columns = ("ssid", "mac", "rssi", "quality", "mhz", "phy")
@@ -184,14 +188,17 @@ class App:
         headings = {
             "ssid": ("SSID", 220),
             "mac": ("AP MAC", 160),
-            "rssi": ("RSSI", 80),
-            "quality": ("訊號", 70),
-            "mhz": ("MHz", 80),
+            "rssi": ("RSSI", 110),
+            "quality": ("訊號", 90),
+            "mhz": ("MHz", 90),
             "phy": ("PHY", 100),
         }
+        self.scan_titles = {key: title for key, (title, _width) in headings.items()}
         for key, (title, width) in headings.items():
-            self.tree.heading(key, text=title)
-            self.tree.column(key, width=width, anchor="w")
+            self.tree.heading(
+                key, text=title, anchor="w", command=lambda column=key: self._sort_scan(column)
+            )
+            self.tree.column(key, width=width, minwidth=width, anchor="w", stretch=True)
         scroll = ttk.Scrollbar(scan, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scroll.set)
         self.tree.pack(side="left", fill="both", expand=True)
@@ -413,7 +420,6 @@ class App:
                 sessions: list[Session] = []
                 next_poll = 0.0
                 next_events = 0.0
-                last_state = None
                 held_timing: tuple[float | None, float | None] | None = None
                 while True:
                     cmd = None
@@ -429,7 +435,6 @@ class App:
                             held_timing = (produced.measure_sec, produced.ipv4_sec)
                         sessions = backend.sessions(iface)
                         next_events = time.perf_counter() + 5
-                        last_state = None
                         self._publish(backend, iface, sessions, held=held_timing)
                         self.results.put(("idle",))
                         next_poll = time.perf_counter() + self.poll_seconds
@@ -439,18 +444,13 @@ class App:
                     now = time.perf_counter()
                     if now < next_poll:
                         continue
-                    if now >= next_events:
-                        sessions = backend.sessions(iface)
-                        next_events = now + 5
                     link = backend.read(iface, sessions)
-                    if link.state != last_state:
-                        sessions = backend.sessions(iface)
-                        link = backend.read(iface, sessions)
-                        last_state = link.state
-                        next_events = time.perf_counter() + 5
                     if link.state != STATE_CONNECTED:
                         held_timing = None
                     self._publish(backend, iface, sessions, link, held_timing)
+                    if now >= next_events:
+                        sessions = backend.sessions(iface)
+                        next_events = time.perf_counter() + 5
                     next_poll = time.perf_counter() + self.poll_seconds
         except Exception as exc:
             self.results.put(("error", str(exc)))
@@ -623,22 +623,80 @@ class App:
         self.vars["rejoin"].set(text)
         self.gap_var.set(text)
 
-    def _show_scan(self, rows: list[dict]) -> None:
+    def _sort_scan(self, column: str) -> None:
+        if self.scan_sort and self.scan_sort[0] == column:
+            self.scan_sort = (column, not self.scan_sort[1])
+        else:
+            self.scan_sort = (column, False)
+        self._render_scan()
+
+    def _scan_sort_value(self, row: dict, column: str):
+        if column == "ssid":
+            return (row.get("ssid") or "(hidden)").casefold()
+        if column == "mac":
+            return (row.get("ap_mac") or "").upper()
+        if column == "rssi":
+            return row.get("rssi_dbm")
+        if column == "quality":
+            return row.get("signal_percent")
+        if column == "mhz":
+            return row.get("freq_mhz")
+        if column == "phy":
+            return (row.get("phy") or "").casefold()
+        return ""
+
+    def _render_scan(self) -> None:
+        rows = list(self.scan_rows)
+        active, reverse = self.scan_sort if self.scan_sort else (None, False)
+        if active:
+            present = []
+            blank = []
+            for row in rows:
+                value = self._scan_sort_value(row, active)
+                if value is None or value == "":
+                    blank.append(row)
+                else:
+                    present.append(row)
+            present.sort(key=lambda row: self._scan_sort_value(row, active), reverse=reverse)
+            rows = present + blank
+        order_text = {
+            "ssid": ("由 A 到 Z", "由 Z 到 A"),
+            "mac": ("由小到大", "由大到小"),
+            "rssi": ("由弱到強", "由強到弱"),
+            "quality": ("由弱到強", "由強到弱"),
+            "mhz": ("由低到高", "由高到低"),
+            "phy": ("由 A 到 Z", "由 Z 到 A"),
+        }
+        hint = "點欄位標題排序。點兩下把 BSSID 填進連線欄位"
+        if active:
+            hint = f"{self.scan_titles[active]}：{order_text[active][1 if reverse else 0]}。再點一次換方向"
+        self.scan_hint.set(hint)
+        for key, title in self.scan_titles.items():
+            mark = ""
+            if key == active:
+                mark = "↓ " if reverse else "↑ "
+            self.tree.heading(key, text=f"{mark}{title}")
         self.tree.delete(*self.tree.get_children())
         for row in rows:
             freq = f"{row['freq_mhz']:.0f}" if row["freq_mhz"] else "—"
+            rssi = "—" if row["rssi_dbm"] is None else f"{row['rssi_dbm']} dBm"
+            quality = "—" if row["signal_percent"] is None else f"{row['signal_percent']}%"
             self.tree.insert(
                 "",
                 "end",
                 values=(
                     row["ssid"] or "(hidden)",
                     row["ap_mac"],
-                    f"{row['rssi_dbm']} dBm",
-                    f"{row['signal_percent']}%",
+                    rssi,
+                    quality,
                     freq,
                     row["phy"],
                 ),
             )
+
+    def _show_scan(self, rows: list[dict]) -> None:
+        self.scan_rows = list(rows)
+        self._render_scan()
 
     def _draw(self) -> None:
         canvas = self.chart
