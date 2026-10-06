@@ -179,7 +179,8 @@ class App:
         self._build()
         geom, sash = load_window_layout()
         self._saved_sash = sash
-        self.root.geometry(geom or "1160x860")
+        height = min(980, self.root.winfo_screenheight() - 80)
+        self.root.geometry(geom or f"1160x{height}")
         self.root.bind("<Configure>", self._on_root_configure)
         self.root.after(50, self._restore_sash)
         self.worker = threading.Thread(target=self._worker, name="wlan", daemon=True)
@@ -199,10 +200,41 @@ class App:
         style.configure("Toolbar.TLabel", background=BG, foreground=MUTED, font=(FONT, 10))
         style.configure("Section.TLabel", background=CARD, foreground=INK, font=(FONT, 11, "bold"))
         style.configure("Value.TLabel", background=CARD, foreground=INK, font=(FONT, 10))
-        style.configure("TCheckbutton", background=CARD, foreground=INK, font=(FONT, 10))
-        style.map("TCheckbutton", background=[("active", CARD)])
-        style.configure("TCombobox", fieldbackground=FIELD, background=GRID, foreground=INK, padding=5, arrowsize=14)
-        style.map("TCombobox", fieldbackground=[("readonly", FIELD)], foreground=[("disabled", MUTED), ("readonly", INK)], selectbackground=[("readonly", FIELD)], selectforeground=[("readonly", INK)])
+        # clam 用 bordercolor / lightcolor / darkcolor 畫元件邊框，預設是淺灰色；
+        # 以下元件三者都要設，否則深色背景上會留下白框。
+        edges = {"bordercolor": GRID, "lightcolor": GRID, "darkcolor": GRID}
+        style.configure(
+            "TCheckbutton", background=CARD, foreground=INK, font=(FONT, 10),
+            indicatorbackground=FIELD, indicatorforeground=LINE,
+            upperbordercolor=GRID, lowerbordercolor=GRID,
+        )
+        style.map(
+            "TCheckbutton", background=[("active", CARD)],
+            indicatorbackground=[("pressed", GRID), ("selected", FIELD)],
+        )
+        style.configure(
+            "TCombobox", fieldbackground=FIELD, background=FIELD, foreground=INK,
+            arrowcolor=INK, padding=5, arrowsize=14, **edges,
+        )
+        style.map(
+            "TCombobox",
+            fieldbackground=[("readonly", FIELD)],
+            background=[("active", GRID), ("readonly", FIELD)],
+            foreground=[("disabled", MUTED), ("readonly", INK)],
+            selectbackground=[("readonly", FIELD)],
+            selectforeground=[("readonly", INK)],
+            bordercolor=[("focus", LINE)],
+        )
+        for orient in ("Vertical", "Horizontal"):
+            style.configure(
+                f"{orient}.TScrollbar", troughcolor=CARD, background=GRID,
+                arrowcolor=MUTED, gripcount=0, arrowsize=12, **edges,
+            )
+            style.map(
+                f"{orient}.TScrollbar",
+                background=[("pressed", LINE), ("active", "#354e6c")],
+                arrowcolor=[("active", INK)],
+            )
         self.root.option_add("*TCombobox*Listbox.background", FIELD)
         self.root.option_add("*TCombobox*Listbox.foreground", INK)
         self.root.option_add("*TCombobox*Listbox.selectBackground", GRID)
@@ -215,6 +247,7 @@ class App:
             rowheight=32,
             borderwidth=0,
             font=(FONT, 10),
+            **edges,
         )
         style.configure(
             "Treeview.Heading",
@@ -222,17 +255,30 @@ class App:
             foreground=INK,
             font=(FONT, 10, "bold"),
             padding=(10, 8),
+            relief="flat",
+            **edges,
         )
+        style.map("Treeview.Heading", background=[("active", "#354e6c")])
         style.map("Treeview", background=[("selected", "#265b65")], foreground=[("selected", INK)])
-        style.configure("TNotebook", background=BG, borderwidth=0)
+        style.configure(
+            "TNotebook", background=BG, borderwidth=0, tabmargins=(0, 0, 0, 0),
+            bordercolor=CARD, lightcolor=CARD, darkcolor=CARD,
+        )
         style.configure(
             "TNotebook.Tab",
             background=BG,
-            foreground=INK,
+            foreground=MUTED,
             padding=(18, 10),
             font=(FONT, 10),
+            bordercolor=BG, lightcolor=BG, darkcolor=BG,
         )
-        style.map("TNotebook.Tab", background=[("selected", CARD)], foreground=[("selected", LINE)])
+        style.map(
+            "TNotebook.Tab",
+            background=[("selected", CARD), ("active", FIELD)],
+            foreground=[("selected", LINE), ("active", INK)],
+            lightcolor=[("selected", CARD)],
+            bordercolor=[("selected", CARD)],
+        )
 
     def _build(self) -> None:
         top = ttk.Frame(self.root)
@@ -276,19 +322,13 @@ class App:
         self.iface_box.bind("<Configure>", self._fit_iface_detail)
         self.iface_var.trace_add("write", self._fit_iface_detail)
 
-        ttk.Label(
-            self.root, text="拖曳青綠色分隔線，可調整上下區域大小",
-            style="Toolbar.TLabel",
-        ).pack(anchor="w", padx=16, pady=(0, 4))
-
         self.paned = tk.PanedWindow(
             self.root,
             orient=tk.VERTICAL,
-            bg=LINE,
-            sashwidth=12,
-            sashrelief="raised",
-            showhandle=True,
-            handlesize=10,
+            bg=GRID,
+            sashwidth=6,
+            sashrelief="flat",
+            showhandle=False,
             sashcursor="sb_v_double_arrow",
             opaqueresize=True,
             bd=0,
