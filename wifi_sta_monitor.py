@@ -414,6 +414,13 @@ def _say(message: str) -> None:
         print(message)
 
 
+def _utf8_stdio() -> None:
+    """導向檔案或管線時，繁中 Windows 預設 cp950，emoji 或 U+FFFD 的 SSID 會讓 print 失敗。"""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+
+
 def _check(ret: int, what: str) -> None:
     if ret != 0:
         err = WinError(ret)
@@ -879,10 +886,8 @@ def _walk_bss(raw: c_void_p) -> list[dict]:
     end = blob + total
     ptr = addressof(listing.wlanBssEntries)
     fixed = sizeof(WLAN_BSS_ENTRY)
-    # 這台 Windows 把 IE 放在固定長度陣列後面，ulIeOffset 會遠大於單一 entry。
-    # 舊版文件則是 IE 跟在每個 entry 後面，下一筆要跳 ulIeOffset + ulIeSize。
-    first = cast(ptr, POINTER(WLAN_BSS_ENTRY)).contents
-    out_of_line = int(first.ulIeOffset) > fixed + 2324
+    # entry 是連續的固定長度陣列；ulIeOffset 從各 entry 起算，IE 統一放在陣列後面。
+    # 所以一律跳 sizeof(WLAN_BSS_ENTRY)，不能用 ulIeOffset 推算下一筆。
     rows = []
     for _ in range(count):
         if ptr < blob or ptr + fixed > end:
@@ -901,15 +906,7 @@ def _walk_bss(raw: c_void_p) -> list[dict]:
                     "phy": PHY_NAME.get(int(entry.dot11PhyType), str(int(entry.dot11PhyType))),
                 }
             )
-        if out_of_line:
-            step = fixed
-        else:
-            step = int(entry.ulIeOffset) + int(entry.ulIeSize)
-            if step < fixed:
-                step = fixed
-        if ptr + step <= ptr:
-            break
-        ptr += step
+        ptr += fixed
     return rows
 
 
@@ -2419,6 +2416,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.gui or not text_mode:
         from wifi_sta_gui import run_gui
         return run_gui(args.interface)
+    _utf8_stdio()
     if args.report and sys.platform != "win32":
         print("相同 SSID 的毫秒間隔來自 Windows 事件記錄。這個系統沒有這份記錄。", file=sys.stderr)
         return 2

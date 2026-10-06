@@ -142,6 +142,7 @@ Check syntax and CLI startup on Windows:
 ```powershell
 python -m py_compile wifi_sta_monitor.py wifi_sta_gui.py
 python wifi_sta_monitor.py --help
+python -m unittest discover -s tests
 ```
 
 For a functional check, launch the GUI and verify adapter selection, long names, panel resizing, scan filtering/sorting, and report export. Test connect, disconnect, and reconnect on a network where interrupting Wi-Fi is acceptable. Hardware behavior and timing depend on the adapter, driver, and available event history.
