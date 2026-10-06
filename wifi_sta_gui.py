@@ -614,7 +614,7 @@ class App:
             "source": ("來源", 200),
         }
         for key, (title, width) in headings.items():
-            self.gap_tree.heading(key, text=title)
+            self.gap_tree.heading(key, text=title, anchor="w")
             self.gap_tree.column(key, width=width, anchor="w")
         scroll = ttk.Scrollbar(gap, orient="vertical", command=self.gap_tree.yview)
         self.gap_tree.configure(yscrollcommand=scroll.set)
