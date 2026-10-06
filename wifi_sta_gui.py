@@ -57,6 +57,10 @@ SOURCE_LABELS = {
     SOURCE_POLL: "輪詢取樣",
 }
 CHART_SEC = 60
+# Minimum card widths and the default info:signal split (the old 3:2 grid weights).
+INFO_MIN_W = 320
+SIGNAL_MIN_W = 260
+INFO_SHARE = 0.6
 RSSI_MIN = -100
 RSSI_MAX = -20
 
@@ -118,27 +122,31 @@ def window_layout_path() -> Path:
     return scan_names_path().with_name("window.txt")
 
 
-def load_window_layout() -> tuple[str, int | None]:
+def _layout_int(lines: list[str], index: int) -> int | None:
+    if len(lines) <= index:
+        return None
+    try:
+        return int(lines[index].strip())
+    except ValueError:
+        return None
+
+
+def load_window_layout() -> tuple[str, int | None, int | None]:
+    """Geometry, vertical divider y, horizontal divider x. Older files lack the x line."""
     try:
         lines = window_layout_path().read_text(encoding="utf-8").splitlines()
     except OSError:
-        return "", None
+        return "", None, None
     geom = lines[0].strip() if lines else ""
     if not re.fullmatch(r"\d+x\d+(?:[+-]\d+){2}", geom):
         geom = ""
-    sash = None
-    if len(lines) > 1:
-        try:
-            sash = int(lines[1].strip())
-        except ValueError:
-            sash = None
-    return geom, sash
+    return geom, _layout_int(lines, 1), _layout_int(lines, 2)
 
 
-def save_window_layout(geom: str, sash: int) -> None:
+def save_window_layout(geom: str, sash: int, hsash: int) -> None:
     path = window_layout_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"{geom}\n{sash}\n", encoding="utf-8")
+    path.write_text(f"{geom}\n{sash}\n{hsash}\n", encoding="utf-8")
 
 
 class App:
@@ -158,6 +166,7 @@ class App:
         self._layout_ready = False
         self._layout_job = None
         self._saved_sash: int | None = None
+        self._saved_hsash: int | None = None
 
         self.samples: deque[tuple[float, int | None]] = deque(maxlen=240)
         self.link = None
@@ -178,8 +187,9 @@ class App:
 
         self._styles()
         self._build()
-        geom, sash = load_window_layout()
+        geom, sash, hsash = load_window_layout()
         self._saved_sash = sash
+        self._saved_hsash = hsash
         height = min(980, self.root.winfo_screenheight() - 80)
         self.root.geometry(geom or f"1160x{height}")
         self.root.bind("<Configure>", self._on_root_configure)
@@ -338,15 +348,25 @@ class App:
         self.paned.bind("<ButtonRelease-1>", lambda _event: self._remember_layout())
 
         upper = ttk.Frame(self.paned)
-        upper.columnconfigure(0, weight=3)
-        upper.columnconfigure(1, weight=2)
-        upper.rowconfigure(0, weight=1)
-        info_wrap = tk.Frame(upper, bg=CARD)
-        info_wrap.grid(row=0, column=0, sticky="nsew", padx=(0, 8), pady=(0, 8))
+        self.hpaned = tk.PanedWindow(
+            upper,
+            orient=tk.HORIZONTAL,
+            bg=GRID,
+            sashwidth=6,
+            sashrelief="flat",
+            showhandle=False,
+            sashcursor="sb_h_double_arrow",
+            opaqueresize=True,
+            bd=0,
+        )
+        self.hpaned.pack(fill="both", expand=True, pady=(0, 8))
+        self.hpaned.bind("<ButtonRelease-1>", lambda _event: self._remember_layout())
+        info_wrap = tk.Frame(self.hpaned, bg=CARD)
         self._mount_info(info_wrap)
 
-        signal = ttk.Frame(upper, style="Card.TFrame", padding=14)
-        signal.grid(row=0, column=1, sticky="nsew", pady=(0, 8))
+        signal = ttk.Frame(self.hpaned, style="Card.TFrame", padding=14)
+        self.hpaned.add(info_wrap, minsize=INFO_MIN_W, stretch="always")
+        self.hpaned.add(signal, minsize=SIGNAL_MIN_W, stretch="always")
         ttk.Label(signal, text="即時訊號", style="Section.TLabel").pack(anchor="w")
         self.rssi_big = tk.Label(
             signal, text="—", font=(FONT, 36, "bold"), fg=LINE, bg=CARD, anchor="w"
@@ -520,22 +540,25 @@ class App:
             canvas.yview_moveto(0)
 
     def _restore_sash(self) -> None:
-        if self._saved_sash is None:
-            self._layout_ready = True
-            return
-        self._place_sash(self._saved_sash)
+        self._place_sash(self._saved_sash, self._saved_hsash)
 
-    def _place_sash(self, y: int, tries: int = 8) -> None:
+    def _place_sash(self, y: int | None, x: int | None, tries: int = 8) -> None:
         self.root.update_idletasks()
         height = self.paned.winfo_height()
-        if height < 80:
+        width = self.hpaned.winfo_width()
+        if height < 80 or width < INFO_MIN_W + SIGNAL_MIN_W:
             if tries > 0:
-                self.root.after(50, lambda: self._place_sash(y, tries - 1))
+                self.root.after(50, lambda: self._place_sash(y, x, tries - 1))
             else:
                 self._layout_ready = True
             return
-        y = max(180, min(int(y), height - 200))
-        self.paned.sash_place(0, 0, y)
+        if y is not None:
+            y = max(180, min(int(y), height - 200))
+            self.paned.sash_place(0, 0, y)
+        if x is None:
+            x = int(width * INFO_SHARE)
+        x = max(INFO_MIN_W, min(int(x), width - SIGNAL_MIN_W))
+        self.hpaned.sash_place(0, x, 0)
         self._layout_ready = True
 
     def _remember_layout(self) -> None:
@@ -544,7 +567,8 @@ class App:
             return
         try:
             _x, y = self.paned.sash_coord(0)
-            save_window_layout(self.root.geometry(), int(y))
+            x, _y = self.hpaned.sash_coord(0)
+            save_window_layout(self.root.geometry(), int(y), int(x))
         except (OSError, tk.TclError):
             return
 
