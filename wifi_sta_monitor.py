@@ -982,12 +982,18 @@ def load_sessions(interface_guid: str, limit: int = 80) -> list[Session]:
             }
         )
     events.sort(key=lambda item: item["time"])
+    return sessions_from_events(events)
 
+
+def sessions_from_events(events: list[dict]) -> list[Session]:
+    """把 WLAN 事件收成一段段連線。新的一次連線開始時，上一筆若還沒有斷線時間就結案。"""
     sessions: list[Session] = []
     current: Session | None = None
     for item in events:
         event_id = item["id"]
         if event_id == 8000:
+            if current is not None and current.connected is not None and current.disconnected is None:
+                current.disconnected = item["time"]
             current = Session(
                 ssid=item["ssid"],
                 profile=item["profile"],
@@ -1034,6 +1040,7 @@ class ReconnectGap:
     up_at: datetime
     gap_sec: float
     source: str
+    iface_key: str = ""
 
 
 def _session_order(session: Session) -> datetime:
@@ -1156,6 +1163,7 @@ class ReconnectWatch:
                     up_at=now,
                     gap_sec=gap,
                     source=self.source,
+                    iface_key=key,
                 )
             )
             if len(self._rows) > 200:
@@ -1168,9 +1176,12 @@ class ReconnectWatch:
             return
         self.down(key, "")
 
-    def rows(self) -> list[ReconnectGap]:
+    def rows(self, key: str | None = None) -> list[ReconnectGap]:
         with self._lock:
-            return list(self._rows)
+            if key is None:
+                return list(self._rows)
+            wanted = key.lower()
+            return [row for row in self._rows if row.iface_key.lower() == wanted]
 
 
 def _notification_ssid(data: WLAN_NOTIFICATION_DATA) -> tuple[str, int | None]:
@@ -1648,8 +1659,7 @@ class WindowsBackend:
         return link
 
     def reconnect_gaps(self, iface: Iface, sessions: list[Session]) -> list[ReconnectGap]:
-        del iface
-        return merge_gaps(same_ssid_gaps(sessions), self._watch.rows())
+        return merge_gaps(same_ssid_gaps(sessions), self._watch.rows(iface.guid_str))
 
     def scan(self, iface: Iface) -> list[dict]:
         self.wlan.scan(iface)
@@ -1733,8 +1743,7 @@ class LinuxBackend:
         return []
 
     def reconnect_gaps(self, iface: Iface, sessions: list[Session]) -> list[ReconnectGap]:
-        del iface
-        return merge_gaps(same_ssid_gaps(sessions), self._watch.rows())
+        return merge_gaps(same_ssid_gaps(sessions), self._watch.rows(iface.guid_str))
 
     def _finish_read(self, iface: Iface, link: Link) -> Link:
         self._watch.observe(iface.guid_str, link.state, link.ssid)
@@ -1974,8 +1983,7 @@ class DarwinBackend:
         return []
 
     def reconnect_gaps(self, iface: Iface, sessions: list[Session]) -> list[ReconnectGap]:
-        del iface
-        return merge_gaps(same_ssid_gaps(sessions), self._watch.rows())
+        return merge_gaps(same_ssid_gaps(sessions), self._watch.rows(iface.guid_str))
 
     def _finish_read(self, iface: Iface, link: Link) -> Link:
         self._watch.observe(iface.guid_str, link.state, link.ssid)
