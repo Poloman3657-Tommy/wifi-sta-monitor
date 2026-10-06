@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
-"""Windows STA：連上 SSID 後回報訊號強度、連線時間、AP MAC（BSSID）。
+"""Windows STA: report signal strength, connection timing and AP MAC (BSSID) for the joined SSID.
 
-只使用 Python 標準庫與 Windows wlanapi。密碼沿用系統裡已存的 WLAN 設定檔，
-程式不會讀取或儲存密碼。
+Uses only the Python standard library and the Windows wlanapi. Passwords come from
+WLAN profiles already saved in the system; this program never reads or stores them.
 
-連線時間有兩種，輸出會分開標示：
+Timings are reported separately by source:
 
-* 連線時間：Windows 從開始連線（事件 8000）到連線完成（事件 8001）。
-  用 --connect 時，另外計時「呼叫 WlanConnect 到狀態變成已連線」。
-* 已連線：從連線完成（事件 8001）到現在，或到斷線（事件 8003）。
-* 再連回：斷線（事件 8003）到下一次連上同一個 SSID（事件 8001）。
-  事件時間可顯示到毫秒。程式開著時，Windows 通知會即時補上同一段間隔。
+* Connection time: Windows connection start (event 8000) to completion (event 8001).
+  With --connect, the time from calling WlanConnect until the state becomes
+  connected is measured as well.
+* Connected duration: from completion (event 8001) until now, or until disconnect (event 8003).
+* Reconnection gap: disconnect (event 8003) to the next connection to the same SSID
+  (event 8001). Event times have millisecond resolution. While the program is running,
+  Windows notifications record the same gap live.
 
-AP MAC 只存在於目前這次關聯，事件紀錄沒有 BSSID。未連線時讀不到。
+The AP MAC exists only for the current association; event history has no BSSID,
+so it is unavailable while disconnected.
 
-Windows、Linux、macOS 共用這支程式。沒有其他參數時開啟圖形介面。
-Windows 可用 PyInstaller 打成單一 exe；Linux 與 macOS 的執行檔必須在該系統上打包。
+Windows, Linux and macOS share this file. Without arguments it opens the GUI.
+Windows builds a single exe with PyInstaller; Linux and macOS executables must be
+built on those systems.
 
-範例:
+Examples:
   python wifi_sta_monitor.py
   python wifi_sta_gui.py
   python wifi_sta_monitor.py --once
@@ -135,7 +139,8 @@ PHY_NAME = {
 
 EVENT_LOG = "Microsoft-Windows-WLAN-AutoConfig/Operational"
 EVENT_NS = {"e": "http://schemas.microsoft.com/win/2004/08/events/event"}
-# 8000 開始連線、8001 連線完成、8003 斷線、11000 開始關聯、11001 關聯成功。
+# 8000 connection start, 8001 connection complete, 8003 disconnect,
+# 11000 association start, 11001 association success.
 EVENT_QUERY = (
     "*[System[(EventID=8000 or EventID=8001 or EventID=8003 "
     "or EventID=11000 or EventID=11001)]]"
@@ -415,7 +420,7 @@ def _say(message: str) -> None:
 
 
 def _utf8_stdio() -> None:
-    """導向檔案或管線時，繁中 Windows 預設 cp950，emoji 或 U+FFFD 的 SSID 會讓 print 失敗。"""
+    """Redirected output on zh-TW Windows defaults to cp950; emoji or U+FFFD SSIDs make print fail."""
     for stream in (sys.stdout, sys.stderr):
         if stream is not None and hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
@@ -453,7 +458,7 @@ def clone_guid(src: GUID) -> GUID:
 
 
 def quality_to_dbm(quality: int) -> int:
-    """Windows 訊號品質 0–100 的近似 dBm。真實 RSSI 以 wlan_intf_opcode_rssi 為準。"""
+    """Approximate dBm for Windows signal quality 0-100. wlan_intf_opcode_rssi is the real RSSI."""
     if quality <= 0:
         return -100
     if quality >= 100:
@@ -467,7 +472,7 @@ def prefer_live_rssi(
     held: tuple | None,
     now: float,
 ) -> tuple[int | None, str, tuple | None]:
-    """驅動回報的 RSSI 若停住，而連線品質已經變了，就改用品質換算。"""
+    """If the driver RSSI stalls while link quality has changed, derive dBm from quality instead."""
     if opcode is None:
         dbm = quality_to_dbm(quality) if quality is not None else None
         return dbm, "signal-quality", None
@@ -510,7 +515,7 @@ def local_stamp_ms(when: datetime | None) -> str:
 
 
 def format_gap(seconds: float | None) -> str:
-    """再連回間隔。超過 60 秒也保留毫秒。"""
+    """Reconnection gap. Keeps milliseconds even beyond 60 seconds."""
     if seconds is None:
         return "—"
     if seconds < 0:
@@ -886,8 +891,8 @@ def _walk_bss(raw: c_void_p) -> list[dict]:
     end = blob + total
     ptr = addressof(listing.wlanBssEntries)
     fixed = sizeof(WLAN_BSS_ENTRY)
-    # entry 是連續的固定長度陣列；ulIeOffset 從各 entry 起算，IE 統一放在陣列後面。
-    # 所以一律跳 sizeof(WLAN_BSS_ENTRY)，不能用 ulIeOffset 推算下一筆。
+    # Entries form a contiguous fixed-size array; ulIeOffset is relative to each entry and
+    # the IEs live after the array. Always step by sizeof(WLAN_BSS_ENTRY), never by ulIeOffset.
     rows = []
     for _ in range(count):
         if ptr < blob or ptr + fixed > end:
@@ -983,7 +988,7 @@ def load_sessions(interface_guid: str, limit: int = 80) -> list[Session]:
 
 
 def sessions_from_events(events: list[dict]) -> list[Session]:
-    """把 WLAN 事件收成一段段連線。新的一次連線開始時，上一筆若還沒有斷線時間就結案。"""
+    """Group WLAN events into sessions. A new connection start closes the previous session if it has no disconnect time."""
     sessions: list[Session] = []
     current: Session | None = None
     for item in events:
@@ -1048,7 +1053,7 @@ def _session_order(session: Session) -> datetime:
 
 
 def same_ssid_gaps(sessions: list[Session], source: str = SOURCE_EVENT) -> list[ReconnectGap]:
-    """斷線後，下一次連線成功若仍是同一個 SSID，才算一段再連回。"""
+    """A gap counts only when the next successful connection after a disconnect is to the same SSID."""
     ordered = sorted(sessions, key=_session_order)
     rows: list[ReconnectGap] = []
     for index, session in enumerate(ordered):
@@ -1081,7 +1086,7 @@ def merge_gaps(
     live: list[ReconnectGap],
     window: float = 1.5,
 ) -> list[ReconnectGap]:
-    """同一段斷線若事件紀錄與即時計時都有，留下事件紀錄。"""
+    """When event history and live timing both cover the same disconnect, keep the event history row."""
     kept = list(history)
     for item in live:
         duplicate = False
@@ -1114,7 +1119,7 @@ def write_reconnect_report(path: str, gaps: list[ReconnectGap]) -> int:
 
 
 class ReconnectWatch:
-    """記下一條介面從斷線到再連上同一個 SSID 的間隔。"""
+    """Track the gap from disconnect to reconnecting to the same SSID, per interface."""
 
     def __init__(self, source: str) -> None:
         self.source = source
@@ -1182,7 +1187,7 @@ class ReconnectWatch:
 
 
 def _notification_ssid(data: WLAN_NOTIFICATION_DATA) -> tuple[str, int | None]:
-    """WLAN_CONNECTION_NOTIFICATION_DATA 前段：mode 4 + profile 512，SSID 在 516。"""
+    """WLAN_CONNECTION_NOTIFICATION_DATA head: mode 4 + profile 512 bytes, SSID at offset 516."""
     size = int(data.dwDataSize)
     base = int(data.pData or 0)
     if base == 0 or size < 520:
