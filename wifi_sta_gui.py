@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""STA 連線監視的圖形介面。連線仍使用系統已儲存的 WLAN 設定檔。
+"""GUI for STA connection monitoring. Connections use WLAN profiles saved in the system.
 
-「相同 SSID 重連」頁籤列出斷線後再連回同一個 SSID 的間隔，Windows 可到毫秒。
+The reconnection history tab lists gaps from a disconnect to reconnecting to the same SSID,
+with millisecond resolution on Windows.
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ from wifi_sta_monitor import (
 )
 
 FONT = "Microsoft JhengHei UI"
-# 共用色票，讓表單、表格與圖表維持一致的視覺層級。
+# Shared palette so forms, tables and the chart keep a consistent visual hierarchy.
 BG = "#0f172a"
 CARD = "#182338"
 FIELD = "#111c30"
@@ -61,7 +62,7 @@ RSSI_MAX = -20
 
 
 def iface_choices(ifaces) -> list[tuple[str, str]]:
-    """每個無線介面的顯示文字，以及切換時用的穩定鍵（GUID 或名稱）。"""
+    """Display label for each wireless interface, plus the stable key (GUID or name) used to switch."""
     choices: list[tuple[str, str]] = []
     used: set[str] = set()
     for iface in ifaces:
@@ -78,7 +79,7 @@ def iface_choices(ifaces) -> list[tuple[str, str]]:
 
 
 def scan_name_terms(text: str) -> list[str]:
-    """逗號、分號或換行分開的名稱。比對時不分大小寫。"""
+    """Names separated by commas, semicolons or newlines. Matching is case-insensitive."""
     terms = []
     for part in re.split(r"[,，;；\n]+", text):
         term = part.strip().casefold()
@@ -200,8 +201,8 @@ class App:
         style.configure("Toolbar.TLabel", background=BG, foreground=MUTED, font=(FONT, 10))
         style.configure("Section.TLabel", background=CARD, foreground=INK, font=(FONT, 11, "bold"))
         style.configure("Value.TLabel", background=CARD, foreground=INK, font=(FONT, 10))
-        # clam 用 bordercolor / lightcolor / darkcolor 畫元件邊框，預設是淺灰色；
-        # 以下元件三者都要設，否則深色背景上會留下白框。
+        # clam draws widget edges with bordercolor / lightcolor / darkcolor (light grey by
+        # default); set all three on every widget below or white frames remain.
         edges = {"bordercolor": GRID, "lightcolor": GRID, "darkcolor": GRID}
         style.configure(
             "TCheckbutton", background=CARD, foreground=INK, font=(FONT, 10),
@@ -430,7 +431,7 @@ class App:
         status.bind("<Configure>", lambda event: status.configure(wraplength=max(80, event.width)))
 
     def _fit_iface_detail(self, *_args) -> None:
-        """選取文字超出單行欄位時，在下方換行顯示完整名稱。"""
+        """Show the full name wrapped below the field when the selection overflows one line."""
         width = max(80, self.iface_box.winfo_width())
         self.iface_detail.configure(wraplength=width)
         if self._iface_font.measure(self.iface_var.get()) > width - 32:
@@ -439,19 +440,19 @@ class App:
             self.iface_detail.grid_remove()
 
     def _prepare_iface_dropdown(self) -> None:
-        """保留原生選取行為，讓超長介面卡名稱能以水平捲動查看。"""
+        """Keep native selection behaviour and let very long adapter names scroll horizontally."""
         box = self.iface_box
         labels = box.cget("values")
         text_width = max((self._iface_font.measure(label) for label in labels), default=0)
         box_width = box.winfo_width()
-        # 展開範圍限制在主視窗內；更長的名稱交由水平捲軸處理。
+        # Keep the dropdown inside the main window; longer names use the horizontal scrollbar.
         width = min(max(box_width, text_width + 32), max(box_width, self.root.winfo_width() - 32))
         right_edge = self.root.winfo_rootx() + self.root.winfo_width() - 16
         offset = min(0, right_edge - box.winfo_rootx() - width)
         style = ttk.Style(self.root)
         style.configure("Interface.TCombobox", postoffset=(offset, 0, width - box_width, 0))
         try:
-            # Tk 8.6 的原生 Combobox 彈出清單使用 .f.l；不改動其選取綁定。
+            # Tk 8.6's native Combobox popdown uses .f.l; leave its selection bindings untouched.
             popdown = str(box.tk.call("ttk::combobox::PopdownWindow", str(box)))
             listbox = f"{popdown}.f.l"
             scrollbar = f"{popdown}.f.hscroll"
@@ -580,7 +581,7 @@ class App:
             value.grid(
                 row=row, column=1, sticky="ew", padx=(8, 0), pady=3
             )
-            # 長 SSID、IPv4 與計時結果依可用寬度換行，避免擠出複製按鈕。
+            # Wrap long SSIDs, IPv4 lists and timings to the available width so the copy button stays visible.
             value.bind("<Configure>", lambda event, widget=value: widget.configure(wraplength=max(80, event.width)))
             if key == "state":
                 self.state_label = value
@@ -642,7 +643,7 @@ class App:
         self.status_var.set(f"已匯出 {count} 筆紀錄：{path}")
 
     def _connect_bar(self, parent: ttk.Frame) -> None:
-        # 窄視窗使用水平捲動，維持單列且不裁掉任何操作。
+        # Narrow windows scroll horizontally, keeping one row without clipping any action.
         canvas = tk.Canvas(parent, bg=CARD, highlightthickness=0, height=44)
         canvas.pack(fill="x")
         scroll = ttk.Scrollbar(parent, orient="horizontal", command=canvas.xview)
@@ -694,7 +695,7 @@ class App:
         disconnect_btn.pack(side="right", padx=4)
         connect_btn = self._button(actions, "連線", self._connect, primary=True)
         connect_btn.pack(side="right")
-        # 單列操作使用較小留白；其他區域的按鈕維持原尺寸。
+        # The single-row actions use tighter padding; buttons elsewhere keep their size.
         for button in (connect_btn, disconnect_btn, scan_btn):
             button.configure(padx=8, pady=3)
         self.action_buttons.extend((connect_btn, disconnect_btn, scan_btn))
